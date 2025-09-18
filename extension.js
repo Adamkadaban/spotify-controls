@@ -656,10 +656,20 @@ var SpotifyIndicator = GObject.registerClass(
         _adjustVolume(actor, event) {
             logDebug(`Scroll event detected for volume control`);
             let direction = event.get_scroll_direction();
+            let reverseScrollDirection = this._settings.get_boolean('reverse-scroll-direction');
+
             if (direction === Clutter.ScrollDirection.UP) {
-                this._sendMPRISVolumeCommand('Raise');
+                if (reverseScrollDirection) {
+                    this._sendMPRISVolumeCommand('Lower');
+                } else {
+                    this._sendMPRISVolumeCommand('Raise');
+                }
             } else if (direction === Clutter.ScrollDirection.DOWN) {
-                this._sendMPRISVolumeCommand('Lower');
+                if (reverseScrollDirection) {
+                    this._sendMPRISVolumeCommand('Raise');
+                } else {
+                    this._sendMPRISVolumeCommand('Lower');
+                }
             }
         }
 

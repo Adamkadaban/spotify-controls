@@ -174,6 +174,25 @@ export default class SpotifyControlsPrefs extends ExtensionPreferences {
         generalGroup.add(enableVolumeControlSwitch);
 
         /**
+         * REVERSE SCROLL DIRECTION TOGGLE
+         */
+        const reverseScrollDirectionSwitch = new Adw.SwitchRow({
+            title: _('Reverse Scroll Direction'),
+            subtitle: _('Reverses the scroll direction for volume control'),
+            activatable: true,
+            active: settings.get_boolean('reverse-scroll-direction'),
+        });
+
+        settings.bind(
+            'reverse-scroll-direction',
+            reverseScrollDirectionSwitch,
+            'active',
+            Gio.SettingsBindFlags.DEFAULT
+        );
+
+        generalGroup.add(reverseScrollDirectionSwitch);
+
+        /**
          * ENABLE MIDDLE CLICK TOGGLE
          */
         const enableMiddleClickSwitch = new Adw.SwitchRow({

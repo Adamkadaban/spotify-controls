@@ -62,5 +62,12 @@
         If un-toggled, clicking the extension again while Spotify is on top does nothing.
       </description>
     </key>
+    <key name="reverse-scroll-direction" type="b">
+      <default>false</default>
+      <summary>Reverse Scroll Direction</summary>
+      <description>
+        Reverses the scroll direction for volume control.
+      </description>
+    </key>
   </schema>
 </schemalist>
