@@ -174,6 +174,25 @@ export default class SpotifyControlsPrefs extends ExtensionPreferences {
         generalGroup.add(enableVolumeControlSwitch);
 
         /**
+         * VOLUME KEY OVERRIDE TOGGLE
+         */
+        const volumeKeyOverrideSwitch = new Adw.SwitchRow({
+            title: _('Override Volume Keys for Spotify'),
+            subtitle: _('System volume keys control Spotify volume instead of system volume'),
+            activatable: true,
+            active: settings.get_boolean('enable-volume-key-override'),
+        });
+
+        settings.bind(
+            'enable-volume-key-override',
+            volumeKeyOverrideSwitch,
+            'active',
+            Gio.SettingsBindFlags.DEFAULT
+        );
+
+        generalGroup.add(volumeKeyOverrideSwitch);
+
+        /**
          * ENABLE MIDDLE CLICK TOGGLE
          */
         const enableMiddleClickSwitch = new Adw.SwitchRow({
