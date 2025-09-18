@@ -69,5 +69,12 @@
         Reverses the scroll direction for volume control.
       </description>
     </key>
+    <key name="enable-volume-key-override" type="b">
+      <default>false</default>
+      <summary>Override Volume Keys for Spotify</summary>
+      <description>
+        When enabled, system volume keys control Spotify volume instead of system volume.
+      </description>
+    </key>
   </schema>
 </schemalist>

@@ -21,6 +21,9 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Clutter from 'gi://Clutter';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+import Gvc from 'gi://Gvc';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
@@ -90,6 +93,19 @@ var SpotifyIndicator = GObject.registerClass(
             // Connect to changes in 'show-spotify-icon' and 'show-track-info' settings
             this._showIconChangedId = this._settings.connect('changed::show-spotify-icon', this._onShowIconChanged.bind(this));
             this._showTrackInfoChangedId = this._settings.connect('changed::show-track-info', this._onShowTrackInfoChanged.bind(this));
+
+            // Initialize volume key handling
+            this._volumeUpAction = 0;
+            this._volumeDownAction = 0;
+            this._volumeMuteAction = 0;
+            this._shellProxy = null;
+            this._mixerControl = null;
+
+            // Connect to volume key override setting changes
+            this._volumeKeyOverrideChangedId = this._settings.connect('changed::enable-volume-key-override', this._onVolumeKeyOverrideChanged.bind(this));
+
+            // Initialize volume key handling if enabled
+            this._setupVolumeKeyHandling();
         }
 
         /**
@@ -674,6 +690,335 @@ var SpotifyIndicator = GObject.registerClass(
         }
 
         /**
+         * Sets up volume key handling based on the current settings.
+         */
+        _setupVolumeKeyHandling() {
+            this._cleanupVolumeKeyHandling();
+
+            if (!this._settings.get_boolean('enable-volume-key-override')) {
+                logDebug('Volume key override disabled');
+                return;
+            }
+
+            logDebug('Setting up volume key handling using D-Bus');
+
+            try {
+                // Create D-Bus proxy for GNOME Shell
+                this._shellProxy = new Gio.DBusProxy.new_sync(
+                    Gio.DBus.session,
+                    Gio.DBusProxyFlags.NONE,
+                    null,
+                    'org.gnome.Shell',
+                    '/org/gnome/Shell',
+                    'org.gnome.Shell',
+                    null
+                );
+
+                // Connect to AcceleratorActivated signal
+                this._shellProxy.connectSignal('AcceleratorActivated', (proxy, sender, [action, accel]) => {
+                    this._onAcceleratorActivated(action, accel);
+                });
+
+                // Grab volume keys using correct D-Bus signature (suu)
+                let result1 = this._shellProxy.call_sync('GrabAccelerator',
+                    new GLib.Variant('(suu)', ['XF86AudioRaiseVolume', 0, 0]),
+                    Gio.DBusCallFlags.NONE, -1, null);
+                this._volumeUpAction = result1.deep_unpack()[0];
+
+                let result2 = this._shellProxy.call_sync('GrabAccelerator',
+                    new GLib.Variant('(suu)', ['XF86AudioLowerVolume', 0, 0]),
+                    Gio.DBusCallFlags.NONE, -1, null);
+                this._volumeDownAction = result2.deep_unpack()[0];
+
+                let result3 = this._shellProxy.call_sync('GrabAccelerator',
+                    new GLib.Variant('(suu)', ['XF86AudioMute', 0, 0]),
+                    Gio.DBusCallFlags.NONE, -1, null);
+                this._volumeMuteAction = result3.deep_unpack()[0];
+
+                logDebug(`Grabbed volume keys - Up: ${this._volumeUpAction}, Down: ${this._volumeDownAction}, Mute: ${this._volumeMuteAction}`);
+
+                // Initialize system volume control for fallback
+                this._initMixerControl();
+
+            } catch (e) {
+                logError(e, 'Failed to set up volume key handling via D-Bus');
+                // Fallback: try the original method
+                this._setupVolumeKeyHandlingFallback();
+            }
+        }
+
+        /**
+         * Fallback method using the original approach if D-Bus fails.
+         */
+        _setupVolumeKeyHandlingFallback() {
+            logDebug('Trying fallback volume key handling');
+            try {
+                this._volumeUpAction = global.display.grab_accelerator('XF86AudioRaiseVolume');
+                this._volumeDownAction = global.display.grab_accelerator('XF86AudioLowerVolume');
+
+                if (this._volumeUpAction !== 0) {
+                    let name = Meta.external_binding_name_for_action(this._volumeUpAction);
+                    Main.wm.allowKeybinding(name, Shell.ActionMode.ALL);
+                }
+
+                if (this._volumeDownAction !== 0) {
+                    let name = Meta.external_binding_name_for_action(this._volumeDownAction);
+                    Main.wm.allowKeybinding(name, Shell.ActionMode.ALL);
+                }
+
+                global.display.connect('accelerator-activated', (display, action) => {
+                    this._onAcceleratorActivated(action, null);
+                });
+
+            } catch (e) {
+                logError(e, 'Fallback volume key handling also failed');
+            }
+        }
+
+        /**
+         * Initialize system volume control using Gvc.
+         */
+        _initMixerControl() {
+            try {
+                this._mixerControl = new Gvc.MixerControl({ name: 'spotify-controls-ext' });
+                this._mixerControl.connect('state-changed', () => {
+                    if (this._mixerControl.get_state() === Gvc.MixerControlState.READY) {
+                        logDebug('System volume control ready');
+                    }
+                });
+                this._mixerControl.open();
+            } catch (e) {
+                logError(e, 'Failed to initialize system volume control');
+            }
+        }
+
+        /**
+         * Cleans up volume key handling.
+         */
+        _cleanupVolumeKeyHandling() {
+            logDebug('Cleaning up volume key handling');
+
+            if (this._shellProxy) {
+                // Ungrab accelerators
+                if (this._volumeUpAction > 0) {
+                    try {
+                        this._shellProxy.call_sync('UngrabAccelerator',
+                            new GLib.Variant('(u)', [this._volumeUpAction]),
+                            Gio.DBusCallFlags.NONE, -1, null);
+                    } catch (e) {
+                        logError(e, 'Failed to ungrab volume up key');
+                    }
+                }
+
+                if (this._volumeDownAction > 0) {
+                    try {
+                        this._shellProxy.call_sync('UngrabAccelerator',
+                            new GLib.Variant('(u)', [this._volumeDownAction]),
+                            Gio.DBusCallFlags.NONE, -1, null);
+                    } catch (e) {
+                        logError(e, 'Failed to ungrab volume down key');
+                    }
+                }
+
+                if (this._volumeMuteAction > 0) {
+                    try {
+                        this._shellProxy.call_sync('UngrabAccelerator',
+                            new GLib.Variant('(u)', [this._volumeMuteAction]),
+                            Gio.DBusCallFlags.NONE, -1, null);
+                    } catch (e) {
+                        logError(e, 'Failed to ungrab mute key');
+                    }
+                }
+
+                this._shellProxy = null;
+            }
+
+            // Reset action IDs
+            this._volumeUpAction = 0;
+            this._volumeDownAction = 0;
+            this._volumeMuteAction = 0;
+
+            // Clean up mixer control
+            if (this._mixerControl) {
+                this._mixerControl = null;
+            }
+        }
+
+        /**
+         * Handles accelerator activation events.
+         * @param {number} action - The accelerator action.
+         * @param {Object} accel - The accelerator details (may be null in fallback).
+         */
+        _onAcceleratorActivated(action, accel) {
+            if (action === this._volumeUpAction) {
+                logDebug('Volume up key pressed');
+                this._handleVolumeKey('up');
+            } else if (action === this._volumeDownAction) {
+                logDebug('Volume down key pressed');
+                this._handleVolumeKey('down');
+            } else if (action === this._volumeMuteAction) {
+                logDebug('Mute key pressed');
+                this._handleVolumeKey('mute');
+            }
+        }
+
+        /**
+         * Handles volume key press - decides between Spotify or system volume.
+         * @param {string} direction - 'up', 'down', or 'mute'.
+         */
+        _handleVolumeKey(direction) {
+            // Check if Spotify is playing
+            this._getPlaybackStatus()
+                .then(status => {
+                    if (status === 'Playing') {
+                        logDebug(`Spotify is playing - controlling Spotify volume (${direction})`);
+                        if (direction === 'up') {
+                            this._sendMPRISVolumeCommand('Raise');
+                        } else if (direction === 'down') {
+                            this._sendMPRISVolumeCommand('Lower');
+                        } else if (direction === 'mute') {
+                            // Toggle mute for Spotify (set volume to 0 or restore)
+                            this._toggleSpotifyMute();
+                        }
+                    } else {
+                        logDebug(`Spotify not playing - controlling system volume (${direction})`);
+                        this._adjustSystemVolume(direction);
+                    }
+                })
+                .catch(() => {
+                    // Spotify not available - control system volume
+                    logDebug(`Spotify not available - controlling system volume (${direction})`);
+                    this._adjustSystemVolume(direction);
+                });
+        }
+
+        /**
+         * Adjusts system volume using Gvc.
+         * @param {string} direction - 'up', 'down', or 'mute'.
+         */
+        _adjustSystemVolume(direction) {
+            if (!this._mixerControl || this._mixerControl.get_state() !== Gvc.MixerControlState.READY) {
+                logDebug('System volume control not ready');
+                return;
+            }
+
+            try {
+                let sink = this._mixerControl.get_default_sink();
+                if (!sink) {
+                    logDebug('No default sink available');
+                    return;
+                }
+
+                if (direction === 'mute') {
+                    sink.change_is_muted(!sink.is_muted);
+                    logDebug(`System volume ${sink.is_muted ? 'muted' : 'unmuted'}`);
+                } else {
+                    let currentVol = sink.get_volume();
+                    let maxVol = this._mixerControl.get_vol_max_norm();
+                    let step = Math.round(maxVol * 0.05); // 5% steps
+
+                    let newVol;
+                    if (direction === 'up') {
+                        newVol = Math.min(currentVol + step, maxVol);
+                    } else {
+                        newVol = Math.max(currentVol - step, 0);
+                    }
+
+                    sink.set_volume(newVol);
+                    sink.push_volume();
+                    logDebug(`System volume adjusted to ${Math.round((newVol / maxVol) * 100)}%`);
+                }
+            } catch (e) {
+                logError(e, 'Failed to adjust system volume');
+            }
+        }
+
+        /**
+         * Toggles Spotify mute by setting/restoring volume.
+         */
+        _toggleSpotifyMute() {
+            // Simple implementation: toggle between current volume and 0
+            // You could store the previous volume for better restore functionality
+            this._getSpotifyVolume()
+                .then(currentVolume => {
+                    if (currentVolume > 0.01) {
+                        // Mute
+                        this._setSpotifyVolume(0);
+                        logDebug('Spotify muted');
+                    } else {
+                        // Unmute to 50%
+                        this._setSpotifyVolume(0.5);
+                        logDebug('Spotify unmuted to 50%');
+                    }
+                })
+                .catch(e => logError(e, 'Failed to toggle Spotify mute'));
+        }
+
+        /**
+         * Gets current Spotify volume.
+         * @returns {Promise<number>} Current volume (0.0 to 1.0).
+         */
+        _getSpotifyVolume() {
+            return new Promise((resolve, reject) => {
+                Gio.DBus.session.call(
+                    SPOTIFY_BUS_NAME,
+                    SPOTIFY_OBJECT_PATH,
+                    PROPERTIES_INTERFACE,
+                    'Get',
+                    new GLib.Variant('(ss)', [MPRIS_PLAYER_INTERFACE, 'Volume']),
+                    GLib.VariantType.new('(v)'),
+                    Gio.DBusCallFlags.NONE,
+                    -1,
+                    null,
+                    (connection, result) => {
+                        try {
+                            let response = connection.call_finish(result);
+                            let [volumeVariant] = response.deep_unpack();
+                            let volume = volumeVariant.deep_unpack();
+                            resolve(volume);
+                        } catch (e) {
+                            reject(e);
+                        }
+                    }
+                );
+            });
+        }
+
+        /**
+         * Sets Spotify volume.
+         * @param {number} volume - Volume level (0.0 to 1.0).
+         */
+        _setSpotifyVolume(volume) {
+            Gio.DBus.session.call(
+                SPOTIFY_BUS_NAME,
+                SPOTIFY_OBJECT_PATH,
+                PROPERTIES_INTERFACE,
+                'Set',
+                new GLib.Variant('(ssv)', [MPRIS_PLAYER_INTERFACE, 'Volume', new GLib.Variant('d', volume)]),
+                null,
+                Gio.DBusCallFlags.NONE,
+                -1,
+                null,
+                (connection, result) => {
+                    try {
+                        connection.call_finish(result);
+                        logDebug(`Spotify volume set to ${Math.round(volume * 100)}%`);
+                    } catch (e) {
+                        logError(e, 'Failed to set Spotify volume');
+                    }
+                }
+            );
+        }
+
+        /**
+         * Callback when the volume key override setting changes.
+         */
+        _onVolumeKeyOverrideChanged() {
+            logDebug('Volume key override setting changed');
+            this._setupVolumeKeyHandling();
+        }
+
+        /**
          * Sends an MPRIS volume command (e.g., 'Raise', 'Lower') to Spotify.
          * @param {string} command - The MPRIS volume command to send.
          */
@@ -775,6 +1120,15 @@ var SpotifyIndicator = GObject.registerClass(
                 this._settings.disconnect(this._showTrackInfoChangedId);
                 this._showTrackInfoChangedId = null;
             }
+
+            // Disconnect volume key override setting change signal
+            if (this._volumeKeyOverrideChangedId) {
+                this._settings.disconnect(this._volumeKeyOverrideChangedId);
+                this._volumeKeyOverrideChangedId = null;
+            }
+
+            // Clean up volume key handling
+            this._cleanupVolumeKeyHandling();
 
             // Clear all active timeouts
             for (let timeoutID of this._activeTimeouts) {
